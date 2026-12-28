@@ -1,0 +1,23 @@
+## Interface: 120107
+## Title: Mythic Gear Checker
+## IconTexture: Interface\AddOns\MythicGearChecker\Logo.tga
+## Notes: Find PvE upgrades in your bags and character bank.
+## Version: @project-version@
+## OptionalDeps: EllesmereUI, ElvUI, Details, Pawn
+## SavedVariablesPerCharacter: MythicGearCheckerDB
+
+Core.lua
+Stats.lua
+PawnWeights.lua
+Sockets.lua
+Weapons.lua
+Tier.lua
+Combinations.lua
+Effects.lua
+Gear.lua
+Skins.lua
+Notifications.lua
+Environments.lua
+Minimap.lua
+WeightTransfer.lua
+Settings.lua
