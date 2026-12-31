@@ -1,16 +1,16 @@
 local _, ns = ...
 
 ns.environments = {
-    { "normalDungeon", "Normal Dungeons" },
-    { "heroicDungeon", "Heroic Dungeons" },
-    { "mythicDungeon", "Mythic / Mythic+" },
-    { "follower", "Follower Dungeons" },
-    { "timewalking", "Timewalking" },
+    { "normalDungeon", "Normal", "Normal Dungeons" },
+    { "heroicDungeon", "Heroic", "Heroic Dungeons" },
+    { "mythicDungeon", "Mythic(+)", "Mythic dungeons and completed Mythic+ runs." },
+    { "timewalking", "Timewalking", "Timewalking dungeons and raids." },
+    { "raidFinder", "LFR", "Raid Finder" },
+    { "normalRaid", "Normal", "Normal Raids" },
+    { "heroicRaid", "Heroic", "Heroic Raids" },
+    { "mythicRaid", "Mythic", "Mythic Raids" },
     { "delve", "Delves" },
-    { "normalRaid", "Normal Raids" },
-    { "heroicRaid", "Heroic Raids" },
-    { "mythicRaid", "Mythic Raids" },
-    { "raidFinder", "Raid Finder" },
+    { "follower", "Follower Dungeons" },
     { "scenario", "Scenarios" },
     { "world", "Open World" },
 }

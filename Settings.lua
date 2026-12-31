@@ -1,8 +1,19 @@
-local _, ns = ...
+local addonName, ns = ...
 
 local panel = CreateFrame("Frame")
 panel:Hide()
-local content, ignoredSection
+local content
+local width = 620
+local columns = {8, 160, 320, 452}
+local checksTop = 26
+local additionalTop = checksTop + 126
+local upgradesTop = additionalTop + 52
+local specTop = upgradesTop + 56
+local priorityTop = specTop + 26
+-- Weapon and ignored gear controls move together below the stat choices.
+local gearTop = 64
+local slotsTop = gearTop + 26
+local slotHeight = math.ceil(#ns.slots / #columns) * 24
 
 local function label(text, x, y, font, parent)
     local line = (parent or content):CreateFontString(nil, "ARTWORK", font or "GameFontNormal")
@@ -11,36 +22,64 @@ local function label(text, x, y, font, parent)
     return line
 end
 
-local function checkbox(text, x, y, callback, parent)
+local function heading(text, y, parent)
+    parent = parent or content
+    local title = label(text, 12, y, "GameFontNormalLarge", parent)
+    local rule = parent:CreateTexture(nil, "ARTWORK")
+    rule:SetPoint("LEFT", title, "RIGHT", 10, 0)
+    rule:SetPoint("RIGHT", parent, "RIGHT", -12, 0)
+    rule:SetHeight(1)
+    rule:SetColorTexture(1, 0.82, 0, 0.24)
+    return title
+end
+
+local function checkbox(text, x, y, callback, parent, font)
     local box = CreateFrame("CheckButton", nil, parent or content, "UICheckButtonTemplate")
     box:SetSize(24, 24)
     box:SetPoint("TOPLEFT", x, -y)
+    if font then box.Text:SetFontObject(font) end
     box.Text:SetText(text)
     box:SetHitRectInsets(0, -box.Text:GetStringWidth(), 0, 0)
     box:SetScript("OnClick", function(self)
-        callback(self:GetChecked())
+        callback(not not self:GetChecked())
         ns.Changed()
     end)
     return box
 end
 
-local function grid(options, field, y, columns, spacing)
+local function sectionToggle(text, top, callback, parent)
+    return checkbox(text, 8, top - 6, callback, parent, GameFontNormal)
+end
+
+local function tooltip(box, hint)
+    box:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(self.Text:GetText())
+        GameTooltip_AddNormalLine(GameTooltip, hint)
+        GameTooltip:Show()
+    end)
+    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
+local function grid(options, field, y, parent, offsets)
+    offsets = offsets or columns
     local boxes = {}
     for i, option in ipairs(options) do
-        local key, text = option[1], option[2]
-        local x = 8 + ((i - 1) % columns) * spacing
-        local top = y + math.floor((i - 1) / columns) * 24
+        local key, text, hint = option[1], option[2], option[3]
+        local x = offsets[(i - 1) % #offsets + 1]
+        local top = y + math.floor((i - 1) / #offsets) * 24
         boxes[key] = checkbox(text, x, top, function(enabled)
             ns.GetProfile()[field][key] = enabled
-        end)
+        end, parent, GameFontNormalSmall)
+        if hint then tooltip(boxes[key], hint) end
     end
     return boxes
 end
 
-local function dropdown(x, y, width)
-    local menu = CreateFrame("DropdownButton", nil, content, "WowStyle1DropdownTemplate")
+local function dropdown(x, y, menuWidth, parent)
+    local menu = CreateFrame("DropdownButton", nil, parent or content, "WowStyle1DropdownTemplate")
     menu:SetPoint("TOPLEFT", x, -y)
-    menu:SetWidth(width)
+    menu:SetWidth(menuWidth)
     return menu
 end
 
@@ -49,8 +88,8 @@ function ns.IgnoreItem(id)
     if panel:IsShown() then panel:RefreshIgnoredItems() end
 end
 
-local function createIgnoredRow(index)
-    local row = CreateFrame("Frame", nil, ignoredSection)
+local function createIgnoredRow(parent, index)
+    local row = CreateFrame("Frame", nil, parent)
     row:SetPoint("TOPLEFT", 12, -74 - (index - 1) * 34)
     row:SetSize(600, 32)
     row.icon = CreateFrame("ItemButton", nil, row)
@@ -71,7 +110,7 @@ local function createIgnoredRow(index)
     local remove = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
     remove:SetPoint("RIGHT")
     remove:SetSize(132, 24)
-    remove:SetText("Stop ignoring")
+    remove:SetText("Remove")
     remove:SetScript("OnClick", function()
         ns.GetProfile().ignoredItems[row.itemID] = nil
         ns.Changed()
@@ -80,17 +119,12 @@ local function createIgnoredRow(index)
     return row
 end
 
-local function buildItemControls()
-    ignoredSection = CreateFrame("Frame", nil, content)
-    ignoredSection:SetWidth(620)
-    label("Ignored items", 12, 0, nil, ignoredSection)
-    local showIgnore = checkbox("Enable ignore button", 126, -6, function(checked)
-        ns.GetProfile().showIgnoreButton = checked
-    end, ignoredSection)
+local function buildItemControls(parent, layout)
+    label("Ignored Items", 12, 0, nil, parent)
     label("Enter an item ID or focus the field and Shift-click an item. All copies share the same ID.",
-        12, 20, "GameFontHighlight", ignoredSection)
+        12, 20, "GameFontHighlight", parent)
 
-    local input = CreateFrame("EditBox", nil, ignoredSection, "InputBoxTemplate")
+    local input = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
     input:SetAutoFocus(false)
     input:SetPoint("TOPLEFT", 18, -42)
     input:SetSize(230, 24)
@@ -101,12 +135,12 @@ local function buildItemControls()
         end
     end)
 
-    local add = CreateFrame("Button", nil, ignoredSection, "UIPanelButtonTemplate")
+    local add = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     add:SetPoint("LEFT", input, "RIGHT", 10, 0)
     add:SetSize(100, 24)
     add:SetText("Ignore")
-    local status = label("", 370, 48, "GameFontHighlight", ignoredSection)
-    local empty = label("No ignored items.", 12, 80, "GameFontDisable", ignoredSection)
+    local status = label("", 370, 48, "GameFontHighlight", parent)
+    local empty = label("No ignored items.", 12, 80, "GameFontDisable", parent)
     local rows = {}
 
     function panel:RefreshIgnoredItems()
@@ -118,7 +152,7 @@ local function buildItemControls()
         table.sort(ids)
         empty:SetShown(#ids == 0)
         for i, id in ipairs(ids) do
-            local row = rows[i] or createIgnoredRow(i)
+            local row = rows[i] or createIgnoredRow(parent, i)
             rows[i] = row
             row.itemID = id
             row.idText:SetText("ID " .. id)
@@ -139,14 +173,13 @@ local function buildItemControls()
             rows[i].itemID = nil
             rows[i]:Hide()
         end
-        ignoredSection:SetHeight(84 + math.max(1, #ids) * 34)
-        content:SetHeight(self.ignoredTop + ignoredSection:GetHeight())
+        parent:SetHeight(84 + math.max(1, #ids) * 34)
+        layout()
     end
 
     local function refresh()
         input:SetText("")
         input:ClearFocus()
-        showIgnore:SetChecked(ns.GetProfile().showIgnoreButton == true)
         panel:RefreshIgnoredItems()
     end
 
@@ -168,37 +201,20 @@ local function buildItemControls()
     return refresh
 end
 
-local checksTop = 251
-local trinketsTop = checksTop + 76
-local slotsTop = trinketsTop + 52
-local weaponsTop = slotsTop + 28 + math.ceil(#ns.slots / 4) * 24
-local priorityTop = weaponsTop + 108
-
-local function buildWeaponControls()
-    local heading = label("Weapon types", 12, weaponsTop)
-    local hint = label("", 12, weaponsTop + 81, "GameFontHighlightSmall")
-    local function toggle(title, key, x)
-        return checkbox(title, x, weaponsTop + 19, function(checked)
-            local specID = ns.GetActiveSpec()
-            if specID == 0 then return end
-            ns.WeaponSettings(specID)[key] = checked
-            panel:OnRefresh()
-        end)
-    end
-    local automatic = toggle("Use spec defaults", "auto", 8)
-    local manual = toggle("Manual filter", "manual", 316)
-    label("Main hand", 12, weaponsTop + 54, "GameFontHighlight")
-    label("Off hand", 320, weaponsTop + 54, "GameFontHighlight")
+local function buildWeaponControls(parent)
+    label("Weapon Types", 12, 0, nil, parent)
+    label("Main Hand", 12, 28, "GameFontHighlight", parent)
+    label("Off Hand", 320, 28, "GameFontHighlight", parent)
 
     local function fallback(specID, slot)
         local group = ns.WeaponGroup(specID, slot)
         if not group or not ns.WeaponSettings(specID).auto then return "Any eligible type" end
-        if #group.choices == 0 then return "Two-handed" end
+        if #group.choices == 0 then return group.title end
         return "Auto (" .. group.title .. ")"
     end
 
     local function handMenu(slot, x)
-        local menu = dropdown(x, weaponsTop + 47, 208)
+        local menu = dropdown(x, 21, 208, parent)
         menu:SetSelectionText(function()
             local specID = ns.GetActiveSpec()
             local selected = specID > 0 and ns.WeaponSettings(specID).manual and ns.WeaponSelection(specID, slot)
@@ -237,39 +253,42 @@ local function buildWeaponControls()
     end
     local refreshMain = handMenu(16, 93)
     local refreshOff = handMenu(17, 400)
-    return function(name)
+    local function toggle(title, key, x)
+        return checkbox(title, x, -6, function(checked)
+            local id = ns.GetActiveSpec()
+            if not ns.WeaponGroup(id, 16) then return end
+            local settings = ns.WeaponSettings(id)
+            settings[key] = checked
+            refreshMain(id, settings.manual)
+            refreshOff(id, settings.manual)
+        end, parent)
+    end
+    local automatic = toggle("Use Spec Defaults", "auto", 136)
+    local manual = toggle("Custom Weapon Types", "manual", 316)
+    tooltip(automatic, "Use the recommended weapon types for this specialization. Turn off both filters to allow any eligible type.")
+    tooltip(manual, "Choose one or more weapon types for each hand. Your choices override spec defaults for that hand. Clear them to restore the default.")
+    return function()
         local specID = ns.GetActiveSpec()
         local supported = ns.WeaponGroup(specID, 16) ~= nil
         local settings = supported and ns.WeaponSettings(specID)
-        heading:SetText(name and ("Weapon types for " .. name) or "Weapon types")
+        local enabled = supported and settings.manual
         automatic:SetEnabled(supported)
-        manual:SetEnabled(supported)
         automatic:SetChecked(supported and settings.auto)
-        manual:SetChecked(supported and settings.manual)
-        refreshMain(specID, supported and settings.manual)
-        refreshOff(specID, supported and settings.manual)
-        if not supported then
-            hint:SetText("Choose a specialization to set weapon filters.")
-        elseif settings.manual and settings.auto then
-            hint:SetText("Manual choices replace the spec default for that hand. Clear them to restore the default.")
-        elseif settings.manual then
-            hint:SetText("Choose one or more types per hand. Leave a hand empty to allow any eligible type.")
-        elseif settings.auto then
-            hint:SetText("Using your spec's weapon types. Enable Manual filter to change either hand.")
-        else
-            hint:SetText("All weapons eligible for your character and specialization are considered.")
-        end
+        manual:SetEnabled(supported)
+        manual:SetChecked(enabled)
+        refreshMain(specID, enabled)
+        refreshOff(specID, enabled)
     end
 end
 
-local function buildWeightFields()
+local function buildWeightFields(parent)
     local fields = {}
     for i, stat in ipairs(ns.stats) do
         local key = stat[1]
-        local field = CreateFrame("EditBox", nil, content, "InputBoxTemplate")
+        local field = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
         fields[i] = field
-        field:SetSize(86, 24)
-        field:SetPoint("TOPLEFT", 121 + ((i - 1) % 3) * 212, -priorityTop - 30 - math.floor((i - 1) / 3) * 30)
+        field:SetSize(80, 24)
+        field:SetPoint("TOPLEFT", 114 + ((i - 1) % 3) * 207, -32 - math.floor((i - 1) / 3) * 30)
         field:SetAutoFocus(false)
         field:SetMaxLetters(10)
         local caption = field:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
@@ -306,108 +325,115 @@ local function buildWeightFields()
             reset()
         end)
         field:SetScript("OnHide", field.ClearFocus)
-        function field:Refresh(profile, visible)
-            -- Finish editing the previous profile before binding a different spec.
+        function field:Refresh(stats, visible)
+            -- Finish editing the previous weights before binding a different spec.
             self:ClearFocus()
-            self.weights = profile.weights
+            self.weights = stats.weights
             reset()
-            self:SetEnabled(profile.usePriority)
-            self:SetShown(visible and (not stat.tertiary or profile.useTertiary == true))
+            self:SetShown(visible and (not stat.tertiary or stats.useTertiary == true))
         end
     end
     return fields
 end
 
-local function buildPriorities()
-    label("Stat Priority", 12, priorityTop)
-    local mode = dropdown(298, priorityTop - 7, 176)
-    local menus, fields = {}, buildWeightFields()
-    local pawnTitle = label("Pawn scale", 12, priorityTop + 36, "GameFontHighlight")
-    local pawnMenu = dropdown(105, priorityTop + 29, 334)
+local function buildPriorities(controls, layout)
+    local mode = dropdown(180, -2, 166, controls)
+    local menus, fields = {}, buildWeightFields(controls)
+    local pawnTitle = label("Pawn Scale", 12, 39, "GameFontHighlight", controls)
+    local pawnMenu = dropdown(105, 32, 334, controls)
     pawnMenu:SetDefaultText("Choose a Pawn scale")
-    local tertiary
-    local breakdown = checkbox("Show stat weight breakdown", 8, priorityTop + 120, function(checked)
-        ns.GetProfile().breakdown = checked
-    end)
-    breakdown:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Stat weight breakdown")
-        GameTooltip_AddNormalLine(GameTooltip, "Show stat gains, losses and score contributions in upgrade tooltips or chat.")
-        GameTooltip:Show()
-    end)
-    breakdown:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    local transfer = CreateFrame("Button", nil, content, "UIPanelButtonTemplate")
+    local tier = checkbox("Prioritise Tier Bonuses", 366, 0, function(checked)
+        ns.StatSettings().tierIgnoresPriority = checked
+    end, controls)
+    tooltip(tier,
+        "Allow upgrades toward your current season's 2-piece or 4-piece bonus even if their secondary stats don't match your priorities.")
+    local breakdown = checkbox("Show Stat Weight Breakdown", 8, 0, function(checked)
+        ns.StatSettings().breakdown = checked
+    end, controls)
+    tooltip(breakdown, "Show stat gains, losses and score contributions in upgrade tooltips or chat.")
+    local transfer = CreateFrame("Button", nil, controls, "UIPanelButtonTemplate")
     transfer:SetSize(160, 24)
     transfer:SetScript("OnClick", function() ns.OpenWeightTransfer(panel) end)
     transfer:SetText("Import / Export")
-    local hint = label("", 12, priorityTop + 67, "GameFontHighlight")
+    local hint = label("", 12, 0, "GameFontHighlightSmall", controls)
+    hint:SetWidth(width - 24)
     hint:SetJustifyH("LEFT")
+
+    local enabled, tertiary
     local function refresh()
-        local profile = ns.GetProfile()
-        local pawn = profile.statMode == "pawn"
-        local weighted = profile.statMode == "weighted" or pawn
+        local specID = ns.GetActiveSpec()
+        local stats = ns.StatSettings(specID)
+        local active = specID > 0 and stats.usePriority == true
+        enabled:SetEnabled(specID > 0)
+        enabled:SetChecked(active)
+        controls:SetShown(active)
+        if not active then
+            layout()
+            return
+        end
+        local pawn = stats.statMode == "pawn"
+        local weighted = stats.statMode == "weighted" or pawn
         mode:GenerateMenu()
+        tier:SetShown(not weighted)
+        tier:SetChecked(stats.tierIgnoresPriority)
         pawnTitle:SetShown(pawn)
         pawnMenu:SetShown(pawn)
         if pawn then
-            pawnMenu:SetEnabled(profile.usePriority and ns.PawnReady() or false)
+            pawnMenu:SetEnabled(ns.PawnReady() or false)
             pawnMenu:GenerateMenu()
         end
         tertiary:SetShown(weighted)
-        tertiary:SetEnabled(profile.usePriority)
-        tertiary:SetChecked(profile.useTertiary == true)
+        tertiary:SetChecked(stats.useTertiary == true)
         for _, menu in ipairs(menus) do
             menu:SetShown(not weighted)
-            menu:SetEnabled(profile.usePriority)
-            menu:GenerateMenu()
+            if not weighted then menu:GenerateMenu() end
         end
-        for _, field in ipairs(fields) do field:Refresh(profile, weighted and not pawn) end
-        local priority = profile.priority
-        local toolbar = priorityTop + (pawn and 62 or (profile.useTertiary and 154 or 124))
-        breakdown:SetPoint("TOPLEFT", 8, -toolbar)
+        for _, field in ipairs(fields) do field:Refresh(stats, weighted and not pawn) end
         breakdown:SetShown(weighted)
-        breakdown:SetEnabled(profile.usePriority)
-        breakdown:SetChecked(profile.breakdown == true)
-        transfer:SetPoint("TOPLEFT", 300, -toolbar)
+        breakdown:SetChecked(stats.breakdown == true)
         transfer:SetShown(weighted and not pawn)
-        local hintTop = weighted and (toolbar + 32) or (priorityTop + 67)
-        hint:SetPoint("TOPLEFT", 12, -hintTop)
-        if not profile.usePriority then
-            hint:SetText("Stat priority is off. Eligible gear is compared by item level only.")
-        elseif pawn then
-            local _, problem, title = ns.PawnWeights(profile, select(2, ns.GetActiveSpec()))
-            if problem then
-                hint:SetText(problem .. "\nComparing by item level until a usable scale is selected.")
+        hint:SetShown(weighted)
+        if weighted then
+            local toolbar = pawn and 64 or (stats.useTertiary and 154 or 124)
+            breakdown:SetPoint("TOPLEFT", 8, -toolbar)
+            transfer:SetPoint("TOPLEFT", 300, -toolbar)
+            hint:SetPoint("TOPLEFT", 12, -toolbar - 32)
+            if pawn then
+                local _, problem, title = ns.PawnWeights(stats, select(2, ns.GetActiveSpec()))
+                if problem then
+                    hint:SetText(problem .. "\nComparing by item level until a usable scale is selected.")
+                else
+                    hint:SetText("Pawn scale   " .. title .. "\nAutomatic follows Pawn when exactly one scale is visible.")
+                end
             else
-                hint:SetText("Pawn scale   " .. title .. "\n"
-                    .. "Automatic follows Pawn when exactly one scale is visible.")
+                hint:SetText("Each stat adds its value times its weight to the score. Primary Stat follows your spec.\n"
+                    .. "Use decimals such as 0.75. Zero ignores a stat. If both scores are zero, item level decides.")
             end
-        elseif weighted then
-            hint:SetText("Each stat adds its value times its weight to the score. Primary Stat follows your spec.\n"
-                .. "Use decimals such as 0.75. Zero ignores a stat. If both scores are zero, item level decides.")
-        elseif not (priority[1] and priority[2] and priority[3]) then
-            hint:SetText(NORMAL_FONT_COLOR:WrapTextInColorCode(
-                "Choose all three priorities to activate the filter. Third can be None."))
+            controls:SetHeight(toolbar + 40 + math.max(30, hint:GetHeight()))
         else
-            hint:SetText("Gear with secondary stats needs your first pick. With two or more, it also needs your\n"
-                .. "second or third pick. Second wins ties. Gear without secondary stats passes this filter.")
+            controls:SetHeight(60)
         end
-        panel.ignoredTop = hintTop + 46
-        ignoredSection:SetPoint("TOPLEFT", 0, -panel.ignoredTop)
-        content:SetHeight(panel.ignoredTop + ignoredSection:GetHeight())
+        layout()
     end
-    local enabled = checkbox("Use stat priority", 132, priorityTop - 6, function(checked)
-        ns.GetProfile().usePriority = checked
+
+    enabled = sectionToggle("Use Stat Priority", priorityTop, function(checked)
+        ns.StatSettings().usePriority = checked
         refresh()
     end)
-    tertiary = checkbox("Tertiary stats", 484, priorityTop - 6, function(checked)
-        ns.GetProfile().useTertiary = checked
+    tooltip(enabled, "When off, gear is compared by item level. In Simple mode, choose two stats to activate the filter. "
+        .. "Gear with secondary stats must have your first choice. If it has more than one, it also needs your second "
+        .. "or optional third choice. Your second choice wins ties.")
+    tertiary = checkbox("Tertiary Stats", 366, 0, function(checked)
+        ns.StatSettings().useTertiary = checked
         refresh()
-    end)
+    end, controls)
+    tooltip(tertiary, "Include Speed, Leech, Avoidance and Indestructible in your weights.")
     mode:SetupMenu(function(_, root)
-        local function selected(key) return ns.GetProfile().statMode == key end
+        local stats = ns.StatSettings()
+        local function selected(key) return stats.statMode == key end
         local function choose(key)
-            ns.GetProfile().statMode = key
+            if stats ~= ns.StatSettings() or not controls:IsShown() then return end
+            stats.statMode = key
             ns.Changed()
             refresh()
         end
@@ -416,12 +442,12 @@ local function buildPriorities()
         if ns.PawnReady() or selected("pawn") then root:CreateRadio("Pawn", selected, choose, "pawn") end
     end)
     pawnMenu:SetupMenu(function(_, root)
-        local profile = ns.GetProfile()
-        if profile.statMode ~= "pawn" then return end
-        local function selected(name) return profile.pawnScale == name end
+        local stats = ns.StatSettings()
+        if stats.statMode ~= "pawn" then return end
+        local function selected(name) return stats.pawnScale == name end
         local function choose(name)
-            if profile ~= ns.GetProfile() or profile.statMode ~= "pawn" then return end
-            profile.pawnScale = name
+            if stats ~= ns.StatSettings() or stats.statMode ~= "pawn" or not controls:IsShown() then return end
+            stats.pawnScale = name
             ns.Changed()
             refresh()
         end
@@ -433,18 +459,20 @@ local function buildPriorities()
         end
     end)
     for index, title in ipairs({ "First", "Second", "Third" }) do
-        local menu = dropdown(62 + (index - 1) * 212, priorityTop + 30, 146)
+        local menu = dropdown(60 + (index - 1) * 202, 32, 146, controls)
         local caption = menu:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
         caption:SetPoint("RIGHT", menu, "LEFT", -6, 0)
         caption:SetText(title)
         menus[index] = menu
         menu:SetDefaultText("Choose a stat")
         menu:SetupMenu(function(_, root)
-            local priority = ns.GetProfile().priority
+            local specID = ns.GetActiveSpec()
+            local priority = ns.StatSettings(specID).priority
             local function selected(key)
                 return priority[index] == key
             end
             local function choose(key)
+                if specID ~= ns.GetActiveSpec() or not controls:IsShown() then return end
                 -- Swap priorities when possible. Only the third allows None.
                 for i = 1, 3 do
                     if priority[i] == key then
@@ -461,10 +489,7 @@ local function buildPriorities()
             if index == 3 then root:CreateRadio("None", selected, choose, "none") end
         end)
     end
-    return function()
-        enabled:SetChecked(ns.GetProfile().usePriority)
-        refresh()
-    end
+    return refresh
 end
 
 local function buildPanel()
@@ -472,105 +497,173 @@ local function buildPanel()
     scroll:SetPoint("TOPLEFT")
     scroll:SetPoint("BOTTOMRIGHT", -28, 0)
     scroll.ScrollBar:SetHideIfUnscrollable(true)
-    content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(620, 610)
-    scroll:SetScrollChild(content)
+    local canvas = CreateFrame("Frame", nil, scroll)
+    canvas:SetWidth(width)
+    scroll:SetScrollChild(canvas)
 
-    label("Mythic Gear Checker", 12, 10, "GameFontNormalLarge")
-    local minimap = checkbox("Minimap button", 220, 6, function(checked)
+    local title = label("Mythic Gear Checker", 12, 10, "GameFontNormalLarge", canvas)
+    local author = canvas:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    author:SetPoint("LEFT", title, "RIGHT", 8, -1)
+    author:SetText("by Karvel")
+    local version = C_AddOns and C_AddOns.GetAddOnMetadata(addonName, "Version")
+    if not version or version == "" or version:sub(1, 1) == "@" then version = "1.1.0" end
+    local versionText = canvas:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    versionText:SetPoint("LEFT", author, "RIGHT", 5, 0)
+    versionText:SetText("· v" .. version)
+    local minimap = checkbox("Show Minimap Button", 0, 6, function(checked)
         ns.GetProfile().showMinimap = checked
         ns.UpdateMinimap()
-    end)
-    local skin = CreateFrame("Button", nil, content, "UIPanelButtonTemplate")
-    skin:SetPoint("TOPLEFT", 372, -6)
-    skin:SetSize(110, 24)
+    end, canvas)
+    minimap:ClearAllPoints()
+    minimap:SetPoint("TOPRIGHT", canvas, "TOPRIGHT", -14 - minimap.Text:GetStringWidth(), -6)
+
+    label("Show upgrades in", 12, 46, "GameFontHighlight", canvas)
+    local mode = dropdown(139, 39, 136, canvas)
+    local skin = CreateFrame("Button", nil, canvas, "UIPanelButtonTemplate")
+    skin:SetPoint("LEFT", mode, "RIGHT", 10, 0)
+    skin:SetSize(80, 24)
     skin:SetText("Skin")
     skin:SetScript("OnClick", ns.OpenSkinPicker)
-    label("Show upgrades in", 12, 46, "GameFontHighlight")
-    local mode = dropdown(139, 39, 136)
+
+    -- Both alert modes use the same best-upgrade checkbox.
+    local headerHeight, optionsHeight = 76, 64
+    local options = CreateFrame("Frame", nil, canvas)
+    options:SetPoint("TOPLEFT", 0, -headerHeight)
+    options:SetSize(width, optionsHeight)
+    local optionsTitle = heading("Pop-up Options", 0, options)
+    local onlyBest = checkbox("Show Best Upgrades Only", 8, 25, function(checked)
+        ns.GetProfile().onlyBest = checked
+    end, options, GameFontNormalSmall)
+    tooltip(onlyBest,
+        "Show the best compatible upgrades. A better bank item can hide a bag upgrade. Additional checks stay visible.")
+    local showIgnore = checkbox("Show Ignore Button", 216, 25, function(checked)
+        ns.GetProfile().showIgnoreButton = checked
+    end, options, GameFontNormalSmall)
+    local showSettings = checkbox("Show Settings Button", 424, 25, function(checked)
+        ns.GetProfile().showSettingsButton = checked
+    end, options, GameFontNormalSmall)
+    tooltip(showSettings, "Add a cog beside the close button on gear alerts. Click it to open these settings.")
+    local simplify = checkbox("Compact Chat Messages", 216, 25, function(checked)
+        ns.GetProfile().simplifyOutputs = checked
+    end, options, GameFontNormalSmall)
+    local function showOptions(value)
+        local chat = value == "chat"
+        optionsTitle:SetText(chat and "Chat Options" or "Pop-up Options")
+        skin:SetShown(not chat)
+        showIgnore:SetShown(not chat)
+        showSettings:SetShown(not chat)
+        simplify:SetShown(chat)
+    end
     mode:SetupMenu(function(_, root)
         local function selected(value)
             return ns.GetProfile().mode == value
         end
         local function choose(value)
             ns.GetProfile().mode = value
+            showOptions(value)
             ns.Changed()
         end
         root:CreateRadio("Pop-up", selected, choose, "popup")
         root:CreateRadio("Chat", selected, choose, "chat")
     end)
-    local active = label("", 322, 46, "GameFontHighlight")
-    local separate = checkbox("Per spec", 502, 39, function(checked)
-        ns.CloseSkinPicker()
-        ns.GetDB().perSpec = checked
-        ns.UpdateMinimap()
-        panel:OnRefresh()
-    end)
-    label("Check for upgrades", 12, 75)
-    local environments = grid(ns.environments, "environments", 94, 3, 212)
-    label("Also check on", 12, 199)
-    local triggers = grid({
-        { "loot", "New loot" }, { "level", "Level up" }, { "spec", "Spec change" }, { "ready", "Ready check" },
-    }, "triggers", 218, 4, 159)
-    label("Additional Checks", 12, checksTop)
-    local checks = grid({
-        { "enchants", "Enchants" }, { "gems", "Gems" }, { "sockets", "Sockets" }, { "tier", "Missing tier" },
-    }, "checks", checksTop + 19, 4, 159)
-    local function tooltip(box, title, hint)
-        box:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetText(title)
-            GameTooltip_AddNormalLine(GameTooltip, hint)
-            GameTooltip:Show()
-        end)
-        box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    content = CreateFrame("Frame", nil, canvas)
+    content:SetPoint("TOPLEFT", 0, -headerHeight - optionsHeight)
+    content:SetWidth(width)
+    local statControls = CreateFrame("Frame", nil, content)
+    statControls:SetPoint("TOPLEFT", 0, -priorityTop + 6)
+    statControls:SetSize(width, 56)
+    local lower = CreateFrame("Frame", nil, content)
+    lower:SetWidth(width)
+    local slotGrid = CreateFrame("Frame", nil, lower)
+    slotGrid:SetPoint("TOPLEFT", 0, -slotsTop - 21)
+    slotGrid:SetSize(width, slotHeight)
+    local itemList = CreateFrame("Frame", nil, lower)
+    itemList:SetWidth(width)
+    local function layout()
+        local weaponsTop = priorityTop + (statControls:IsShown() and statControls:GetHeight() + 4 or 32)
+        lower:SetPoint("TOPLEFT", 0, -weaponsTop)
+        local showSlots = ns.GetProfile().ignoreSpecificSlots
+        slotGrid:SetShown(showSlots)
+        local itemsTop = slotsTop + 30 + (showSlots and slotHeight or 0)
+        itemList:SetPoint("TOPLEFT", 0, -itemsTop)
+        lower:SetHeight(itemsTop + itemList:GetHeight())
+        content:SetHeight(weaponsTop + lower:GetHeight())
+        canvas:SetHeight(headerHeight + optionsHeight + content:GetHeight())
     end
-    local function comparisonOption(key, text, x, y, hint)
+
+    heading("Checks", 0)
+    label("Check for PvE upgrades in:", 12, checksTop)
+    local activityTop = checksTop + 19
+    local activityColumns = {124, 228, 378, 494}
+    for row, name in ipairs({"Dungeons", "Raids", "Misc PvE", "Other"}) do
+        label(name, 12, activityTop + (row - 1) * 24 + 6, "GameFontHighlight")
+    end
+    local environments = grid(ns.environments, "environments", activityTop, content, activityColumns)
+    local triggers = grid({
+        { "loot", "New Loot", "Check purchases, rewards and drops for upgrades. Alerts wait until combat ends." },
+        { "level", "Level Up" }, { "spec", "Spec Change" }, { "ready", "Ready Check" },
+    }, "triggers", activityTop + 3 * 24, content, activityColumns)
+
+    label("Additional Checks", 12, additionalTop)
+    local checks = grid({
+        { "enchants", "Missing Enchants" }, { "gems", "Missing Gems" },
+        { "sockets", "Missing Sockets" }, { "tier", "Catalyst Conversions" },
+    }, "checks", additionalTop + 19)
+    tooltip(checks.gems, "Find empty sockets on equipped gear, including rings and necklaces.")
+    tooltip(checks.sockets, "Check Season 2 PvE helms, bracers and belts that can have a socket added with a Miasmic Jewelbinder.")
+    tooltip(checks.tier,
+        "Flag equipped Epic items you can convert to Season 2 tier when you have a Catalyst charge or crystallized token and fewer than four pieces equipped.")
+
+    label("Upgrade Options", 12, upgradesTop)
+    local preserve = checkbox("Preserve 2-set/4-set", 8, upgradesTop + 19, function(checked)
+        ns.GetProfile().preserveTier = checked
+    end, content, GameFontNormalSmall)
+    tooltip(preserve,
+        "Only suggest replacing a required tier piece if another slot can keep the bonus and both swaps together are an upgrade.")
+    local function comparisonOption(key, text, x, y, hint, parent)
         checks[key] = checkbox(text, x, y, function(checked)
             ns.GetProfile().checks[key] = checked
-        end)
-        tooltip(checks[key], text, hint)
+        end, parent, parent and GameFontNormal or GameFontNormalSmall)
+        tooltip(checks[key], hint)
     end
-    tooltip(checks.sockets, "Miasmic Jewelbinder", "Check socketless Season 2 PvE helms, bracers and belts.")
-    tooltip(checks.tier, "Missing tier",
-        "Flag equipped Epic items you can convert to Season 2 tier if you have a Catalyst charge or crystallized token and fewer than four pieces equipped.")
-    local preserve = checkbox("Preserve 2-set/4-set", 8, checksTop + 43, function(checked)
-        ns.GetProfile().preserveTier = checked
-    end)
-    tooltip(preserve, "Protect active tier bonuses",
-        "Only suggest replacing a required tier piece if another slot can keep the bonus and both swaps together are an upgrade.")
-    comparisonOption("tierCompletion", "Show tier completion", 316, checksTop + 43,
-        "At max level, show which Epic items can unlock the next Season 2 bonus, even if their combined score or item level is lower.")
-
-    label("Trinkets", 12, trinketsTop)
-    comparisonOption("trinketSpec", "Filter trinkets by spec", 8, trinketsTop + 19,
+    comparisonOption("trinketSpec", "Filter Trinkets by Spec", 216, upgradesTop + 19,
         "Use the active spec's loot tags. For untagged trinkets, skip incompatible fixed primary stats. Turn off to consider cross-role choices.")
-    comparisonOption("effects", "Proc warnings", 316, trinketsTop + 19,
+    comparisonOption("effects", "Proc Warnings", 424, upgradesTop + 19,
         "Flag proc, on-use and equip effects on recommended and equipped gear. These effects are excluded from the comparison.")
 
-    label("Ignored slots", 12, slotsTop)
-    comparisonOption("ignoreLevelling", "Ignore levelling gear", 132, slotsTop - 6,
-        "Only check enchants, gems and sockets on gear that requires max level. You will still see gear upgrades while levelling.")
-    local slots = grid(ns.slots, "ignoredSlots", slotsTop + 19, 4, 159)
-    local refreshWeapons = buildWeaponControls()
-    local refreshItems = buildItemControls()
-    local refreshPriorities = buildPriorities()
+    local specTitle = heading("Specialization Settings", specTop)
+    local refreshPriorities = buildPriorities(statControls, layout)
+    local refreshWeapons = buildWeaponControls(lower)
+    heading("Ignored Gear", gearTop, lower)
+    local ignoreSlots = sectionToggle("Ignore Specific Slots", slotsTop, function(checked)
+        ns.GetProfile().ignoreSpecificSlots = checked
+        layout()
+    end, lower)
+    tooltip(ignoreSlots,
+        "Skip the selected slots during gear checks. Turn this off to check all slots and keep your selections.")
+    comparisonOption("ignoreLevelling", "Ignore Levelling Gear", 320, slotsTop - 6,
+        "Only check enchants, gems, sockets and Catalyst conversions on gear that requires max level. You will still see gear upgrades while levelling.", lower)
+    local slots = grid(ns.slots, "ignoredSlots", 0, slotGrid)
+    local refreshItems = buildItemControls(itemList, layout)
 
     function panel:OnRefresh()
-        local perSpec = ns.GetDB().perSpec
         local profile = ns.GetProfile()
         local spec = C_SpecializationInfo.GetSpecialization()
         local name = spec and spec > 0 and select(2, C_SpecializationInfo.GetSpecializationInfo(spec))
-        active:SetText("Editing " .. (perSpec and name or "all specializations"))
-        separate:SetChecked(perSpec)
+        specTitle:SetText(name and (name .. " Settings") or "Specialization Settings")
+        ignoreSlots:SetChecked(profile.ignoreSpecificSlots)
         minimap:SetChecked(profile.showMinimap == true)
+        showIgnore:SetChecked(profile.showIgnoreButton == true)
+        showSettings:SetChecked(profile.showSettingsButton == true)
+        simplify:SetChecked(profile.simplifyOutputs == true)
+        onlyBest:SetChecked(profile.onlyBest)
+        preserve:SetChecked(profile.preserveTier)
+        for key, box in pairs(triggers) do box:SetChecked(profile.triggers[key]) end
+        showOptions(profile.mode)
         mode:GenerateMenu()
         for key, box in pairs(environments) do
             box:SetChecked(profile.environments[key] ~= false)
-        end
-        preserve:SetChecked(profile.preserveTier)
-        for key, box in pairs(triggers) do
-            box:SetChecked(profile.triggers[key])
         end
         for key, box in pairs(checks) do
             box:SetChecked(profile.checks[key] == true)
@@ -578,8 +671,8 @@ local function buildPanel()
         for slot, box in pairs(slots) do
             box:SetChecked(profile.ignoredSlots[slot])
         end
-        refreshWeapons(name)
         refreshPriorities()
+        refreshWeapons()
         refreshItems()
     end
 end
@@ -605,11 +698,15 @@ end)
 local category = Settings.RegisterCanvasLayoutCategory(panel, "Mythic Gear Checker")
 Settings.RegisterAddOnCategory(category)
 
+function ns.OpenSettings()
+    return Settings.OpenToCategory(category:GetID())
+end
+
 SLASH_MYTHICGEARCHECKER1 = "/mgc"
 SlashCmdList.MYTHICGEARCHECKER = function(message)
     local command = (message or ""):lower():match("^%s*(%S*)%s*$")
     if command == "" or command == "check" then return ns.Check("manual") end
-    if command == "options" then return Settings.OpenToCategory(category:GetID()) end
+    if command == "options" then return ns.OpenSettings() end
     if command == "skin" then return ns.OpenSkinPicker() end
     print("Use /mgc to check gear, /mgc options for settings or /mgc skin to choose a skin.")
 end

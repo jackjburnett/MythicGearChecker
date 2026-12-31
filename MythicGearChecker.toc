@@ -13,6 +13,7 @@ Sockets.lua
 Weapons.lua
 Tier.lua
 Combinations.lua
+EquipAll.lua
 Effects.lua
 Gear.lua
 Skins.lua

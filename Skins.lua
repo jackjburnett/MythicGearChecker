@@ -80,6 +80,7 @@ local function nativeSkin(frame, kind, api)
     end
     button(frame.prev)
     button(frame.next)
+    button(frame.equipAll)
 end
 
 local white = "Interface\\Buttons\\WHITE8X8"

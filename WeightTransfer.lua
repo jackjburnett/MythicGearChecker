@@ -130,7 +130,7 @@ local function buildDialog(parent)
         end
     end)
     local function showHint()
-        status:SetText("Import replaces this profile's weights. Omitted weights become zero.")
+        status:SetText("Import replaces this spec's weights. Omitted weights become zero.")
     end
     input:SetScript("OnTextChanged", showHint)
     local function button(text, offset, click)
@@ -141,7 +141,7 @@ local function buildDialog(parent)
         b:SetScript("OnClick", click)
     end
     function frame:Export()
-        if self.profile ~= ns.GetProfile() then return self:Hide() end
+        if self.profile ~= ns.StatSettings() then return self:Hide() end
         input:SetFocus() -- commit any pending edit in the settings panel first
         input:SetText(exportWeights(self.profile))
         input:SetCursorPosition(0)
@@ -150,7 +150,7 @@ local function buildDialog(parent)
     end
     button("Export", -112, function() frame:Export() end)
     button("Import", 0, function()
-        local profile = ns.GetProfile()
+        local profile = ns.StatSettings()
         if frame.profile ~= profile then return frame:Hide() end
         local weights, tertiary = parseWeights(input:GetText())
         if not weights then
@@ -175,8 +175,8 @@ end
 
 function ns.OpenWeightTransfer(parent)
     if not dialog then dialog = buildDialog(parent) end
-    dialog.profile = ns.GetProfile()
-    dialog.TitleText:SetText("Stat weights for " .. (ns.GetDB().perSpec and "this specialization" or "all specializations"))
+    dialog.profile = ns.StatSettings()
+    dialog.TitleText:SetText("Stat weights for this specialization")
     dialog:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
     dialog:Show()
     dialog:Raise()

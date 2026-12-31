@@ -23,7 +23,7 @@ local function group(title, choices)
     return {title = title, choices = choices, allowed = allowed}
 end
 
-local none = group("Two-handed", {})
+local none = group("Not Applicable", {})
 local daggers = group("Daggers", {dagger})
 local rogueOff = {dagger, sword, axe, mace, fist}
 local oneHand = group("One-handed", {sword, axe, mace})

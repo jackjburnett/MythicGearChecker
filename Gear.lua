@@ -88,7 +88,7 @@ local socketSlots = { [1] = true, [6] = true, [9] = true }
 
 local function missingUpgrades(item, slot, checks, playerLevel, balance)
     local link = item.link
-    local missing, retry = {}, false
+    local missing, retry, socketItem = {}, false
     if checks.enchants then
         local eligible = (enchantSlots[slot] or item.weapon) and item.level >= 120
             or (slot == 7 and playerLevel >= 81)
@@ -103,7 +103,11 @@ local function missingUpgrades(item, slot, checks, playerLevel, balance)
         if canAdd and sockets == 0 then
             local eligible = ns.CanAddVaultSocket(link, item.level)
             retry = eligible == nil
-            if eligible then missing[#missing + 1] = "socket" end
+            if eligible then
+                socketItem = 275707
+                local name = C_Item.GetItemInfo(socketItem) or "Miasmic Jewelbinder"
+                missing[#missing + 1] = "socket (" .. name .. ")"
+            end
         elseif checks.gems then
             local empty = 0
             for i = 1, sockets do
@@ -114,13 +118,16 @@ local function missingUpgrades(item, slot, checks, playerLevel, balance)
     end
     local tier = balance and ns.CanConvertTier(item, slot, balance)
     if tier then missing[#missing + 1] = "tier" end
-    return #missing > 0 and ("Missing " .. table.concat(missing, " and ")) or nil, retry, tier
+    return #missing > 0 and ("Missing " .. table.concat(missing, " and ")) or nil, retry, tier, socketItem
 end
 
-function ns.Scan(profile, onlyLoot)
+function ns.Scan(profile, onlyLoot, selected)
     local worn, candidates, pending = {}, {}, false
+    if selected then onlyLoot = selected end
     local specID, primary = ns.GetActiveSpec()
-    local weights, weightWarning = ns.ActiveWeights(profile, primary)
+    local priorities = ns.StatSettings(specID)
+    local ignored = ns.ActiveIgnoredSlots(profile)
+    local weights, weightWarning = ns.ActiveWeights(priorities, primary)
     local checks = profile.checks
     if weights and (weights.primary or 0) > 0 and specID > 0 and not primary then
         return {}, true
@@ -131,7 +138,8 @@ function ns.Scan(profile, onlyLoot)
         if link then
             local location = ItemLocation:CreateFromEquipmentSlot(n)
             worn[n] = gear(link, C_Item.GetCurrentItemLevel(location), weights, primary, specID, n)
-            if worn[n] and worn[n].mismatch and (profile.ignoredSlots[n]
+            if worn[n] then worn[n].guid = C_Item.GetItemGUID(location) end
+            if worn[n] and worn[n].mismatch and (ignored[n]
                 or profile.ignoredItems[GetInventoryItemID("player", n)]) then
                 worn[n].mismatch = nil
             end
@@ -151,6 +159,10 @@ function ns.Scan(profile, onlyLoot)
         local slots = ns.locations[loc]
         if not slots or profile.ignoredItems[id] then return end
         if armorSlots[slots[1]] and subclass ~= classArmor[class] then return end
+        local guid = bag and C_Item.GetItemGUID(ItemLocation:CreateFromBagAndSlot(bag, slot))
+        -- During Equip All, only the original copies may enter a comparison,
+        -- including the older half of a new-loot recommendation.
+        if selected and not selected[guid] then return end
         if bag then
             -- Retry unloaded slots instead of substituting a link's minimum level.
             level = ns.BagItemLevel(bag, slot)
@@ -173,14 +185,19 @@ function ns.Scan(profile, onlyLoot)
             if not matches then return end
         end
         -- Item-level checks do not need the specialization's primary stat.
-        if profile.usePriority and item.weapon and specID > 0 and not primary then pending = true return end
-        item.rank = ns.StatRank(item, profile, primary)
+        if priorities.usePriority and item.weapon and specID > 0 and not primary then pending = true return end
+        item.rank = ns.StatRank(item, priorities, primary)
         if not item.rank then pending = true return end
+        if item.rank < 0 and priorities.statMode == "simple" and priorities.tierIgnoresPriority
+            and ns.AdvancesTier(item, item.slots[1], worn) then
+            item.rank, item.tierException = 0, true
+        end
         if item.rank < 0 then return end
         item.bag, item.index, item.bank = bag, slot, bag == nil
         if bag then
-            item.guid = C_Item.GetItemGUID(ItemLocation:CreateFromBagAndSlot(bag, slot))
-            item.fresh = onlyLoot and item.guid and onlyLoot[item.guid]
+            item.guid = guid
+            item.fresh = onlyLoot and guid and onlyLoot[guid]
+            item.target = selected and selected[guid].slot
         end
         candidates[#candidates + 1] = item
     end
@@ -193,7 +210,7 @@ function ns.Scan(profile, onlyLoot)
             end
         end
     end
-    for _, tab in pairs(ns.GetDB().bank) do
+    for _, tab in pairs(selected and {} or ns.GetDB().bank) do
         for _, entry in ipairs(tab) do
             if type(entry) == "string" then
                 consider(entry)
@@ -202,10 +219,14 @@ function ns.Scan(profile, onlyLoot)
             end
         end
     end
-    local showCompletion = checks.tierCompletion and playerLevel >= GetMaxLevelForLatestExpansion()
-    local results, tierCount = ns.Recommend(worn, candidates, profile, weights, primary, onlyLoot, showCompletion)
-    if checks.effects and ns.EffectWarnings(results, worn) then pending = true end
-    if onlyLoot then return results, pending, weightWarning end
+    local options = {ignoredSlots = ignored, preserveTier = profile.preserveTier, breakdown = priorities.breakdown,
+        levelling = playerLevel < GetMaxLevelForLatestExpansion()}
+    local results, tierCount = ns.Recommend(worn, candidates, options, weights, primary, onlyLoot)
+    if profile.onlyBest and not selected and #results > 1 then
+        results = ns.BestUpgrades(results, worn, options)
+    end
+    if checks.effects and ns.EffectWarnings(results, worn) and not selected then pending = true end
+    if onlyLoot then return results, pending, weightWarning, worn end
     -- Even without a legal replacement, surface a mismatch on a full scan.
     -- A new-loot scan should not repeat unrelated equipment warnings.
     for slot = 16, 17 do
@@ -232,15 +253,16 @@ function ns.Scan(profile, onlyLoot)
             local n = slot[1]
             local item = worn[n]
             if item and item.link and (item.required or 0) >= minLevel
-                and not profile.ignoredSlots[n]
+                and not ignored[n]
                 and not profile.ignoredItems[GetInventoryItemID("player", n)] then
-                local missing, retry, tier = missingUpgrades(item, n, checks, playerLevel, balance)
+                local missing, retry, tier, socketItem = missingUpgrades(item, n, checks, playerLevel, balance)
                 if retry then pending = true end
                 if missing then
-                    results[#results + 1] = { link = item.link, slot = n, missing = missing, catalyst = tier and balance }
+                    results[#results + 1] = {link = item.link, slot = n, missing = missing,
+                        catalyst = tier and balance, socketItem = socketItem}
                 end
             end
         end
     end
-    return results, pending, weightWarning
+    return results, pending, weightWarning, worn
 end

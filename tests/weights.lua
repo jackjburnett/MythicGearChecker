@@ -3,8 +3,7 @@
 local ns, buttons, input, dialog, status = {}, {}
 local profile = { weights = {}, useTertiary = false, statMode = "weighted", usePriority = true }
 local changed, refreshed = 0, 0
-function ns.GetProfile() return profile end
-function ns.GetDB() return { perSpec = false } end
+function ns.StatSettings() return profile end
 function ns.Changed() changed = changed + 1 end
 function ns.RefreshSettings() refreshed = refreshed + 1 end
 local function noop() end

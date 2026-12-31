@@ -43,6 +43,7 @@ C_Item = {
         return item.id, nil, nil, item.loc, nil, item.class, item.subclass or 4
     end,
     GetItemInfo = function(link)
+        if link == 275707 then return nil end -- use the socket name fallback
         local item = gear[link]
         return link, link, item.quality or 4, 0, item.required or 90, nil, nil, 1, item.loc, nil, nil, item.class, item.subclass or 4, nil, nil, item.setID
     end,
@@ -70,26 +71,59 @@ C_TooltipInfo = {
         return {lines = {{leftText = gear[link].tooltip or link}}}
     end,
 }
-for _, file in ipairs({"Core", "Stats", "PawnWeights", "Sockets", "Weapons", "Tier", "Combinations", "Effects", "Gear", "Environments"}) do
+for _, file in ipairs({"Core", "Stats", "PawnWeights", "Sockets", "Weapons", "Tier", "Combinations", "EquipAll", "Effects", "Gear", "Environments"}) do
     assert(loadfile(file .. ".lua"))("MythicGearChecker", ns)
+end
+
+-- Migration must keep the shared copy as the template for untouched specs,
+-- never a live reference to a spec's mutable priorities or weights.
+do
+    local shared = {mode = "chat", ignoredSlots = {[1] = false}, ignoredItems = {}, environments = {},
+        statMode = "weighted", weights = {haste = 0.6}, priority = {"haste", "crit"}, usePriority = true,
+        useTertiary = true, breakdown = true, pawnScale = "old", showSettingsButton = false, onlyBest = false}
+    MythicGearCheckerDB = {profiles = {character = shared}, bank = {}}
+    assert(ns.GetProfile() == shared and not shared.ignoreSpecificSlots)
+    assert(not shared.showSettingsButton and not shared.onlyBest)
+    local a = ns.StatSettings()
+    assert(a.statMode == "weighted" and a.priority[3] == "none" and a.usePriority and a.tierIgnoresPriority)
+    assert(a.useTertiary and a.breakdown and a.pawnScale == "old")
+    a.weights.haste, a.priority[1], a.pawnScale = 5, "mastery", "new"
+    local b = ns.StatSettings(72)
+    assert(b.weights.haste == 0.6 and b.priority[1] == "haste" and b.pawnScale == "old")
+    assert(b.weights ~= shared.weights and b.priority ~= shared.priority)
+
+    local arms = {mode = "popup", ignoredSlots = {[3] = true}, triggers = {loot = false},
+        weights = {crit = 3}, statMode = "weighted", priority = {}, ignoredItems = {[5] = true}}
+    local fury = {mode = "chat", statMode = "pawn", pawnScale = "Fury", weights = {}, priority = {}}
+    MythicGearCheckerDB = {perSpec = true, profiles = {character = shared, [71] = arms, [72] = fury}, bank = {}}
+    spec = 0
+    assert(ns.GetProfile() == shared and ns.GetDB().perSpec)
+    spec = 71
+    assert(ns.GetProfile() == arms and arms.ignoreSpecificSlots and not arms.triggers.loot)
+    assert(ns.StatSettings().weights.crit == 3 and not ns.GetDB().perSpec)
+    spec = 72
+    assert(ns.GetProfile() == arms and ns.GetProfile().ignoredItems[5])
+    assert(ns.StatSettings() == fury and fury.pawnScale == "Fury" and fury.mode == "chat")
+    assert(not ns.StatSettings(73).usePriority and not next(ns.StatSettings(73).weights))
+    spec, MythicGearCheckerDB = 71, nil
 end
 
 local p = ns.GetProfile()
 assert(p.checks.ignoreLevelling == true)
 assert(p.checks.enchants and p.checks.gems and p.checks.sockets and p.checks.tier)
--- Explicit opt-outs survive refreshes and switching between profile scopes.
+-- General checks stay shared and stat selections are always per spec.
 p.checks.sockets, p.checks.tier = false, false
-assert(not ns.GetProfile().checks.sockets and not ns.GetProfile().checks.tier)
-assert(p.statMode == "simple" and not p.usePriority and p.environments.world == false)
-ns.GetDB().perSpec = true
-assert(ns.GetProfile().checks.sockets and ns.GetProfile().checks.tier)
-ns.GetProfile().weights.primary = 2
+assert(p.onlyBest and p.showSettingsButton and not p.simplifyOutputs and not p.ignoreSpecificSlots)
+local priorities = ns.StatSettings()
+assert(priorities.statMode == "simple" and not priorities.usePriority and p.environments.world == false)
+priorities.weights.primary = 2
 spec, primary = 72, 2
-assert(ns.GetProfile().weights.primary == nil)
-spec, primary = 71, 1
-assert(ns.GetProfile().weights.primary == 2)
-ns.GetDB().perSpec = false
+assert(ns.StatSettings().weights.primary == nil)
 assert(ns.GetProfile() == p and not p.checks.sockets and not p.checks.tier)
+spec, primary = 71, 1
+assert(ns.StatSettings().weights.primary == 2)
+-- Exercise the full recommendation list and slot filters throughout the legacy cases.
+p.onlyBest, p.ignoreSpecificSlots = false, true
 p.checks.enchants = false
 
 local function item(id, loc, level, stats, class)
@@ -113,7 +147,7 @@ do
     function PawnIsReady() return true end
     function PawnGetAllScalesEx() return {{Name = "Test", IsVisible = true}} end
     function PawnGetAllStatValues() reads = reads + 1 return {HasteRating = haste, MasteryRating = 1} end
-    p.statMode, p.usePriority = "pawn", true
+    priorities.statMode, priorities.usePriority = "pawn", true
     worn[1] = item(101, "HEAD", 300, {ITEM_MOD_MASTERY_RATING_SHORT = 10})
     bag = {item(102, "HEAD", 290, {ITEM_MOD_HASTE_RATING_SHORT = 5}), item(103, "HEAD", 310, {})}
     assert(scan(1).link == bag[1] and reads == 1)
@@ -123,10 +157,33 @@ do
     PawnIsReady = nil
     local rows, pending, warning = ns.Scan(p)
     assert(not pending and warning and #rows == 1 and rows[1].link == bag[2] and not rows[1].score)
-    p.usePriority = false
+    priorities.usePriority = false
     rows, pending, warning = ns.Scan(p)
     assert(not warning and rows[1].link == bag[2])
-    bag, worn, p.statMode = {}, {}, "simple"
+    bag, worn, priorities.statMode = {}, {}, "simple"
+end
+
+-- A batch rescan must keep the approved assignments after a bag sort.
+-- Neither a higher-level drop nor the bank can replace one of these rings.
+do
+    local getGUID = C_Item.GetItemGUID
+    C_Item.GetItemGUID = function(loc) return (loc.bag and bag or worn)[loc.slot] end
+    local a, b, drop = item(401, "FINGER", 310), item(402, "FINGER", 315), item(403, "FINGER", 340)
+    worn = {[11] = item(404, "FINGER", 300), [12] = item(405, "FINGER", 290)}
+    bag = {a, b}
+    local rows, pending, warning, equipped = ns.Scan(p, {[a] = true})
+    assert(not pending and not warning and equipped[11].guid == worn[11])
+    local plan = ns.EquipPlan(rows, equipped, p, function() return true end)
+    assert(#plan == 2 and plan[1].guid == a and plan[2].guid == b)
+    local selected = {[a] = plan[1], [b] = plan[2]}
+    ns.GetDB().bank = {{{link = item(406, "FINGER", 350), level = 350}}}
+    bag = {b, drop, a}
+    rows, pending = ns.Scan(p, {[a] = true, [drop] = true}, selected)
+    assert(not pending and #rows == 1 and rows[1].guid == a and rows[1].index == 3 and rows[1].partner.guid == b)
+    worn[11], bag[3], selected[a] = a, worn[11], nil
+    rows, pending = ns.Scan(p, {[a] = true}, selected)
+    assert(not pending and #rows == 1 and rows[1].guid == b and rows[1].slot == 12)
+    bag, worn, ns.GetDB().bank, C_Item.GetItemGUID = {}, {}, {}, getGUID
 end
 
 -- Timewalking copies can report a minimum level through their shared link.
@@ -168,26 +225,36 @@ worn[1] = item(1, "HEAD", 300, {[crit] = 10})
 bag[1] = item(2, "HEAD", 299, {[haste] = 20})
 gear[2].tooltip = "PvP Item Level 350"
 scan(0)
-p.usePriority, p.priority = true, {"crit", "haste", "mastery"}
+priorities.usePriority, priorities.priority = true, {"crit", "haste", "mastery"}
 bag[2] = item(3, "HEAD", 301, {[crit] = 1, [mastery] = 1})
 bag[3] = item(4, "HEAD", 301, {[crit] = 1, [haste] = 1})
 bag[4] = item(5, "HEAD", 302, {[haste] = 1})
 assert(scan(2).link == bag[3])
-p.statMode, p.weights = "weighted", {crit = 1, haste = 0.75}
+p.onlyBest = true
+assert(scan(1).link == bag[3]) -- second stat wins an item-level tie
+p.ignoredSlots[1] = true
+scan(0)
+p.ignoreSpecificSlots = false
+assert(scan(1).link == bag[3] and p.ignoredSlots[1])
+local visible, _, _, current = ns.Scan(p)
+assert(#ns.EquipPlan(visible, current, p, function() return true end) == 1)
+p.ignoreSpecificSlots, p.ignoredSlots[1] = true, nil
+p.onlyBest = false
+priorities.statMode, priorities.weights = "weighted", {crit = 1, haste = 0.75}
 local row = scan(1)
 assert(row.link == bag[1] and row.score == 15 and row.oldScore == 10)
 -- Hidden tertiary weights should have no effect, even when they are
 -- the only nonzero weights saved in this profile.
-assert(not p.useTertiary)
-p.weights.speed, p.weights.leech, p.weights.avoidance, p.weights.sturdiness = 2, 3, 4, 5
+assert(not priorities.useTertiary)
+priorities.weights.speed, priorities.weights.leech, priorities.weights.avoidance, priorities.weights.sturdiness = 2, 3, 4, 5
 local stats = gear[2].stats
 stats.ITEM_MOD_CR_SPEED_SHORT, stats.ITEM_MOD_CR_LIFESTEAL_SHORT = 2, 3
 stats.ITEM_MOD_CR_AVOIDANCE_SHORT, stats.ITEM_MOD_CR_STURDINESS_SHORT = 4, 10
 assert(scan(1).score == 15)
-p.useTertiary = true
+priorities.useTertiary = true
 assert(scan(1).score == 15 + 4 + 9 + 16 + 5)
-p.useTertiary = false
-assert(scan(1).score == 15 and p.weights.speed == 2)
+priorities.useTertiary = false
+assert(scan(1).score == 15 and priorities.weights.speed == 2)
 assert(not ns.ActiveWeights({usePriority = true, statMode = "weighted", weights = {speed = 2}}))
 p.ignoredItems[2] = true
 scan(0)
@@ -202,14 +269,16 @@ ns.GetDB().bank = {}
 gear[1].stats = {}
 
 local adaptive = {ITEM_MOD_STRENGTH_SHORT = 12, ITEM_MOD_AGILITY_SHORT = 11, ITEM_MOD_INTELLECT_SHORT = 10}
-p.weights = {primary = 1.5}
-assert(ns.Score(adaptive, p.weights, 1) == 18)
-assert(ns.Score(adaptive, p.weights, 2) == 16.5)
-assert(ns.Score(adaptive, p.weights, 4) == 15)
+priorities.weights = {primary = 1.5}
+assert(ns.Score(adaptive, priorities.weights, 1) == 18)
+assert(ns.Score(adaptive, priorities.weights, 2) == 16.5)
+assert(ns.Score(adaptive, priorities.weights, 4) == 15)
 for _, stat in ipairs(ns.stats) do
     if stat[3] then assert(ns.Score({[stat[3]] = 1}, {[stat[1]] = 0.25}, 1) == 0.25) end
 end
 spec = 251 -- Frost supports both dual wield and two-handed weapons.
+priorities = ns.StatSettings()
+priorities.weights.primary = 1.5
 worn = {
     [16] = item(6, "WEAPON", 310, {ITEM_MOD_STRENGTH_SHORT = 5}, 2),
     [17] = item(7, "WEAPON", 309, {ITEM_MOD_STRENGTH_SHORT = 6}, 2),
@@ -221,11 +290,11 @@ bag = {
 }
 -- With priority disabled, saved settings and missing stat data cannot
 -- exclude an otherwise eligible weapon or promote a lower-level item.
-p.usePriority = false
+priorities.usePriority = false
 local readStats = C_Item.GetItemStats
 C_Item.GetItemStats = function() error("Item-level checks must not read stats") end
 for _, mode in ipairs({"simple", "weighted"}) do
-    p.statMode = mode
+    priorities.statMode = mode
     local mainHand, offHand = scan(2)
     assert(mainHand.link == bag[1] and mainHand.old == 309.5 and not mainHand.score)
     assert(offHand.link == bag[3] and offHand.old == 309 and not offHand.score)
@@ -234,7 +303,7 @@ for _, mode in ipairs({"simple", "weighted"}) do
     primary = 1
 end
 C_Item.GetItemStats = readStats
-p.usePriority = true
+priorities.usePriority = true
 row = scan(1)
 assert(row.slot == 16 and row.oldScore == 16.5 and row.score == 18)
 p.ignoredSlots[17] = true
@@ -242,20 +311,21 @@ scan(0)
 p.ignoredSlots = {}
 
 spec = 71
+priorities = ns.StatSettings()
 worn = {[11] = item(11, "FINGER", 300, {[crit] = 10}), [12] = item(12, "FINGER", 310, {[crit] = 1})}
 bag = {item(13, "FINGER", 290, {[crit] = 15})}
-p.weights = {crit = 1}
+priorities.weights = {crit = 1}
 assert(scan(1).slot == 12)
 gear[11].group, gear[13].group = 42, 42
 assert(scan(1).slot == 11)
-p.weights = {primary = 1}
+priorities.weights = {primary = 1}
 gear[13].level = 315
 assert(scan(1).oldScore == nil)
 
 -- Optimize both slots together. Equal results keep the equipped piece.
 do
-    assert(p.checks.trinketSpec and p.checks.effects and p.checks.tierCompletion)
-    p.usePriority = false
+    assert(p.checks.trinketSpec and p.checks.effects and p.checks.tierCompletion == nil)
+    priorities.usePriority = false
     worn = {[11] = item(51, "FINGER", 280, {[crit] = 10}), [12] = item(52, "FINGER", 290, {[crit] = 12})}
     bag = {item(53, "FINGER", 300, {[crit] = 14}), item(54, "FINGER", 305, {[crit] = 13})}
     local pair = scan(1)
@@ -279,16 +349,21 @@ do
     pair = scan(1)
     assert(pair.partner and ((pair.link == bag[2] and pair.slot == 11) or (pair.link == bag[1] and pair.slot == 12)))
     gear[51].group, gear[52].group, gear[53].group, gear[54].group = nil, nil, nil, nil
-    p.usePriority, p.weights, p.breakdown = true, {crit = 1}, true
+    priorities.usePriority, priorities.weights, priorities.breakdown = true, {crit = 1}, true
     pair = scan(1)
     assert(pair.oldScore == 22 and pair.score == 27 and pair.breakdown[1]:find("+5", 1, true))
     gear[53].stats[crit] = 9
     assert(scan(1).link == bag[2] and not scan(1).partner)
-    p.usePriority, p.breakdown = false, false
+    priorities.usePriority, priorities.breakdown = false, false
     local bankLink = item(55, "FINGER", 350, {})
     ns.GetDB().bank = {{bankLink}}
     local first, second = scan(2)
     assert(first.needsBank and first.level == 655 and not second.needsBank and second.level == 605)
+    p.onlyBest = true
+    assert(scan(1).needsBank)
+    gear[55].level = 300
+    assert(not scan(1).needsBank) -- prefer the bag pair on a tie
+    p.onlyBest = false
     ns.GetDB().bank = {}
     bag[2] = bag[1]
     pair = scan(1)
@@ -328,7 +403,7 @@ end
 bag, worn = {}, {[1] = "item:1:0"}
 scan(0)
 p.checks.sockets = true
-assert(scan(1).missing == "Missing socket")
+assert(scan(1).missing == "Missing socket (Miasmic Jewelbinder)")
 gear[1].tooltip = "Increases item level to a minimum of 330 in PvP"
 scan(0)
 gear[1].tooltip, gear[1].level = nil, 279
@@ -353,7 +428,7 @@ gear[1].sockets = 0
 scan(0)
 p.checks.ignoreLevelling = false
 assert(ns.GetProfile().checks.ignoreLevelling == false)
-assert(scan(1).missing == "Missing enchant and socket")
+assert(scan(1).missing == "Missing enchant and socket (Miasmic Jewelbinder)")
 gear[1].sockets = 1
 playerLevel = 88
 assert(scan(1).missing == "Missing enchant and gem")
@@ -376,12 +451,38 @@ local function checkLootPair(first, second)
 end
 
 assert(p.preserveTier and not p.checks.tier)
-p.checks.enchants, p.checks.sockets, p.usePriority = false, false, false
+p.checks.enchants, p.checks.sockets, priorities.usePriority = false, false, false
 local currentSet, previousSet = 2067, 1990
 local function setPiece(id, slot)
     local link = item(id, slot, 300, {[crit] = 10})
     gear[id].setID = currentSet
     return link
+end
+
+-- Only Epic current-season pieces that progress the next tier bonus can
+-- bypass Simple priorities. The fourth ends the exception for the whole plan.
+do
+    worn = {[1] = setPiece(451, "HEAD"), [3] = setPiece(452, "SHOULDER"), [5] = setPiece(453, "CHEST")}
+    bag = {item(454, "HAND", 315, {[haste] = 5}), item(455, "LEGS", 310, {[haste] = 6})}
+    gear[454].setID, gear[455].setID = currentSet, currentSet
+    p.onlyBest = true
+    priorities.statMode, priorities.usePriority = "simple", true
+    priorities.priority = {"crit", "mastery", "none"}
+    local best = scan(1)
+    assert(best.tierException and best.link == bag[1])
+    p.onlyBest = false
+    local rows, _, _, equipped = ns.Scan(p)
+    assert(#rows == 2 and #ns.EquipPlan(rows, equipped, p, function() return true end) == 1)
+    priorities.tierIgnoresPriority = false
+    scan(0)
+    priorities.tierIgnoresPriority = true
+    gear[454].setID, gear[455].quality = previousSet, 3
+    scan(0)
+    gear[454].setID, gear[455].quality = currentSet, 4
+    worn[7] = setPiece(456, "LEGS")
+    scan(0)
+    worn[7] = nil
+    priorities.statMode, priorities.usePriority = "weighted", false
 end
 
 -- A stronger helm may displace tier only if we can equip the same set in
@@ -420,6 +521,13 @@ for _, pieces in ipairs({2, 4}) do
     gear[27].setID = currentSet
     ns.GetDB().bank = {{bankGloves}}
     local bankSwap, bagSwap = scan(2)
+    p.onlyBest = true
+    local only, pending, _, equipped = ns.Scan(p)
+    assert(#only == 1 and not pending)
+    local best = only[1]
+    assert(best.needsBank and best.partner and best.link == bankGloves)
+    assert(#ns.EquipPlan(only, equipped, p, function() return true end) == 0)
+    p.onlyBest = false
     assert(bankSwap.needsBank and bankSwap.link == bankGloves and bankSwap.gain == 9)
     assert(not bagSwap.needsBank and bagSwap.link == bag[2] and bagSwap.gain == 1)
     gear[27].level = 291
@@ -431,15 +539,15 @@ for _, pieces in ipairs({2, 4}) do
     scan(0)
 
     -- +8 crit and -4 haste, despite the lower combined item level.
-    p.usePriority, p.weights, p.breakdown = true, {crit = 1, haste = 1.5}, true
+    priorities.usePriority, priorities.weights, priorities.breakdown = true, {crit = 1, haste = 1.5}, true
     row = scan(1)
     assert(row.oldScore == 28 and row.score == 30 and row.gain == 2)
     assert(#row.breakdown == 2 and row.breakdown[1]:find("+8", 1, true) and row.breakdown[2]:find("-4", 1, true))
-    p.weights.haste = 2
+    priorities.weights.haste = 2
     scan(0)
-    p.weights.haste = 2.5
+    priorities.weights.haste = 2.5
     scan(0)
-    p.usePriority, p.breakdown, gear[26].level = false, false, 291
+    priorities.usePriority, priorities.breakdown, gear[26].level = false, false, 291
     p.ignoredSlots[1] = true
     scan(0)
     p.ignoredSlots = {[10] = true}
@@ -510,6 +618,9 @@ do
     end
     assert(reads == 0)
     gear[83].quality = 4
+    C_TradeSkillUI = {GetItemCraftedQualityByItemInfo = function() return 5 end}
+    scan(0)
+    C_TradeSkillUI = nil
     local note = scan(1)
     assert(note.catalyst.tokens == 1 and note.catalyst.charges == 0 and note.catalyst.tierCount == 2)
     assert(note.link == worn[10] and note.slot == 10 and note.missing == "Missing tier")
@@ -553,6 +664,9 @@ do
         gear[83].track.maxItemLevel = cap
         assert(scan(1).slot == 10)
     end
+    currency = 0
+    scan(0) -- a reported free conversion overrides the upgrade-track fallback
+    currency = nil
     gear[83].quality = 3
     scan(0) -- quality still applies when only the upgrade track is known
     gear[83].quality = 4
@@ -575,31 +689,29 @@ do
     p.checks.tier, p.ignoredSlots = false, {}
 end
 
--- Existing tier reminders and the new advisory can be toggled separately.
+-- A retired setting from an old profile must not produce a separate tier review.
 worn = {[1] = setPiece(71, "HEAD"), [10] = item(72, "HAND", 310, {})}
 bag = {setPiece(73, "HAND")}
-gear[73].quality = 3
-scan(0)
-gear[73].level = 315
-row = scan(1)
-assert(not row.tierTarget and not row.tierOpportunity and row.gain == 5)
-gear[73].level, gear[73].quality = 300, 4
-row = scan(1)
-assert(row.tierOpportunity and row.gain == -10 and row.tierTarget == 2)
-assert(ns.Scan(p, {["0:1"] = true})[1].tierTarget == 2)
-p.checks.tierCompletion = false
-scan(0)
 p.checks.tierCompletion = true
-playerLevel = 89
 scan(0)
-playerLevel = 90
-gear[73].level = 315
+assert(#ns.Scan(p, {["0:1"] = true}) == 0)
+p.checks.tierCompletion = nil
+gear[73].level, gear[73].quality = 315, 3
 row = scan(1)
-assert(not row.tierOpportunity and row.tierTarget == 2 and row.gain == 5)
+assert(not row.tierTarget and row.gain == 5)
+gear[73].quality = 4
+row = scan(1)
+assert(row.tierTarget == 2 and row.gain == 5)
+assert(ns.Scan(p, {["0:1"] = true})[1].tierTarget == 2)
+playerLevel, gear[73].required = 89, 89
+assert(not scan(1).tierTarget)
+playerLevel = 90
 
 -- One weapon occupying two slots compares against the pair's average
 -- item level, but weighted stats are summed in both directions.
 spec = 251
+priorities = ns.StatSettings()
+priorities.usePriority = false
 worn = {[16] = item(30, "2HWEAPON", 300, {[crit] = 20}, 2)}
 bag = {item(31, "WEAPONMAINHAND", 310, {[crit] = 12}, 2)}
 scan(0)
@@ -619,14 +731,14 @@ end
 gear[31].group, gear[32].group = 101, 101
 scan(0)
 gear[31].group, gear[32].group = nil, nil
-p.usePriority, p.weights = true, {crit = 1, haste = 1}
+priorities.usePriority, priorities.weights = true, {crit = 1, haste = 1}
 scan(0)
-p.weights.haste = 2
+priorities.weights.haste = 2
 scan(0)
-p.weights.haste = 2.25
+priorities.weights.haste = 2.25
 row = scan(1)
 assert(row.score == 21 and row.oldScore == 20 and row.gain == 1)
-p.usePriority = false
+priorities.usePriority = false
 worn, bag = {[16] = bag[1], [17] = bag[2]}, {worn[16]}
 scan(0)
 gear[30].level = 301
@@ -648,7 +760,9 @@ ns.GetDB().bank, worn, bag = {}, {}, {}
 -- Blizzard can mark swords as eligible for Subtlety. Default to daggers
 -- in both hands, even when the sword is a much larger ilvl/score upgrade.
 spec, primary = 261, 2
-p.usePriority, p.weights = false, {crit = 1}
+priorities = ns.StatSettings()
+priorities.statMode = "weighted"
+priorities.usePriority, priorities.weights = false, {crit = 1}
 local function weapon(id, subclass, level)
     local link = item(id, "WEAPON", level, {[crit] = level}, 2)
     gear[id].subclass = subclass
@@ -658,11 +772,11 @@ worn = {[16] = weapon(40, 15, 285), [17] = weapon(41, 15, 295)}
 bag = {weapon(42, 7, 340), weapon(43, 15, 300)}
 ns.GetDB().bank = {{weapon(44, 7, 330)}}
 assert(scan(1).link == bag[2])
-p.usePriority = true
+priorities.usePriority = true
 assert(scan(1).link == bag[2])
 local loot = ns.Scan(p, {["0:1"] = true})
 assert(#loot == 0)
-p.usePriority = false
+priorities.usePriority = false
 ns.GetDB().bank = {}
 -- Both toggles belong to this spec, even with shared profiles. Switching
 -- off both restores WoW eligibility without consulting the addon presets.
@@ -734,10 +848,10 @@ do
     assert(fix.slot == 16 and fix.link == bag[1] and fix.old == 340 and fix.level == 330 and fix.gain == -10)
     assert(#ns.Scan(p, {["0:2"] = true}) == 0)
     assert(ns.Scan(p, {["0:1"] = true})[1].weaponReview)
-    p.usePriority, p.breakdown = true, true
+    priorities.usePriority, priorities.breakdown = true, true
     fix = scan(1)
     assert(fix.weaponReview and fix.oldScore == 340 and fix.score == 330 and fix.breakdown[1]:find("-10"))
-    p.usePriority, p.breakdown = false, false
+    priorities.usePriority, priorities.breakdown = false, false
     gear[132].level = 340
     assert(scan(1).weaponReview)
     gear[132].level = 350
@@ -775,11 +889,11 @@ do
     assert(pair.level == 605 and pair.old == 570 and pair.gain == 35 and pair.totalLevel)
     assert(not pair.weaponWarning and not pair.weaponReview)
     assert(ns.Scan(p, {["0:1"] = true})[1].partner)
-    p.usePriority, p.breakdown = true, true
+    priorities.usePriority, priorities.breakdown = true, true
     gear[132].stats[crit] = 310
     pair = scan(1)
     assert(pair.link == bag[1] and pair.partner.link == bag[2] and pair.gain == 45 and pair.breakdown[1]:find("+45", 1, true))
-    p.usePriority, p.breakdown = false, false
+    priorities.usePriority, priorities.breakdown = false, false
     gear[132].level = 290
     assert(not scan(1).partner and scan(1).link == bag[2])
     gear[132].level = 300

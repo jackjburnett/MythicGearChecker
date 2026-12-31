@@ -82,7 +82,6 @@ local function add(guid)
 end
 
 -- Open World entry starts disabled. Other triggers are independent.
-ns.GetDB().perSpec = true
 local triggers = ns.GetProfile().triggers
 enter("none", 0)
 fire("PLAYER_ENTERING_WORLD")
@@ -130,6 +129,8 @@ fire("PLAYER_SPECIALIZATION_CHANGED", "player")
 expect(nil)
 fire("ACTIVE_PLAYER_SPECIALIZATION_CHANGED")
 spec = 71
+assert(not ns.GetProfile().triggers.spec)
+triggers.spec = true
 fire("PLAYER_SPECIALIZATION_CHANGED", "player")
 expect("trigger")
 fire("PLAYER_SPECIALIZATION_CHANGED", "player")
